@@ -52,7 +52,7 @@
 Любой может изучить архитектуру, проверить логику работы, предложить улучшения и внести вклад в развитие.
 
 🛡️ **Результат сканирования архива из Releases:** 
-не делал
+https://www.virustotal.com/gui/file/673240c33ebe7fac7e1ec346a84ac8e1c05c91fcc1520d5e81aad6481da1bf1e
 
 ## Загрузка 💾
 Скачивание — через **GitHub Releases**: https://github.com/intronaftscalp/RiskVolume/releases/tag/V1.6
