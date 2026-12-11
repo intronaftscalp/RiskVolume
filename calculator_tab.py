@@ -100,7 +100,7 @@ def init_calculator_tab(app):
         "QComboBox#QuickDepositSelector::drop-down { subcontrol-origin: padding; subcontrol-position: top right; width: 0px; border: none; background: transparent; }"
         "QComboBox#QuickDepositSelector::down-arrow { image: none; width: 0px; height: 0px; border: none; background: transparent; }"
     )
-    app.cb_quick_dep_exchange.setToolTip("Быстрый выбор биржи для автодепозита")
+    app.cb_quick_dep_exchange.setToolTip(t.get("calc_exchange_tip", ""))
     app.cb_quick_dep_exchange.currentIndexChanged.connect(
         app.on_quick_deposit_source_changed
     )
@@ -108,6 +108,7 @@ def init_calculator_tab(app):
 
     app.cb_quick_dep_market = QComboBox()
     app.cb_quick_dep_market.setObjectName("QuickDepositSelector")
+    app.cb_quick_dep_market.setToolTip(t.get("calc_market_tip", ""))
     app.cb_quick_dep_market.setFixedSize(112, 24)
     app.cb_quick_dep_market.setStyleSheet(
         "QComboBox#QuickDepositSelector { padding: 0px 2px; }"
@@ -116,7 +117,10 @@ def init_calculator_tab(app):
         "QComboBox#QuickDepositSelector::down-arrow { image: none; width: 0px; height: 0px; border: none; background: transparent; }"
     )
     app.cb_quick_dep_market.addItems(
-        ["Фьюч.(кросс)", t.get("auto_dep_market_spot", "Спот")]
+        [
+            t.get("auto_dep_market_futures", "Фьючерсы"),
+            t.get("auto_dep_market_spot", "Спот"),
+        ]
     )
     for index in range(app.cb_quick_dep_market.count()):
         app.cb_quick_dep_market.setItemData(

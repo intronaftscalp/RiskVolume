@@ -16,11 +16,13 @@ from PyQt6.QtWidgets import (
     QCheckBox,
     QFrame,
     QMessageBox,
+    QDoubleSpinBox,
     QScrollArea,
     QAbstractItemView,
     QListView,
 )
 from translations import TRANS  # Импортируем наш новый файл
+from fee_settings import EXCHANGE_NAMES, get_fee_rates, normalize_fee_rates
 from PyQt6.QtCore import (
     Qt,
     QPoint,
@@ -42,6 +44,8 @@ from PyQt6.QtGui import (
 )
 
 import os
+import math
+import re
 
 TERMINAL_LOGO_PATH = os.path.join(os.path.dirname(__file__), "Logo", "Logo.png")
 
@@ -165,6 +169,30 @@ class HotkeyEdit(QLineEdit):
 
 
 class NoWheelComboBox(QComboBox):
+    def wheelEvent(self, event):
+        event.ignore()
+
+
+class WheelIgnoringLineEdit(QLineEdit):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
+
+    def wheelEvent(self, event):
+        event.ignore()
+
+    def mouseDoubleClickEvent(self, event):
+        super().mouseDoubleClickEvent(event)
+        self.selectAll()
+
+
+class NoWheelDoubleSpinBox(QDoubleSpinBox):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.setLineEdit(WheelIgnoringLineEdit(self))
+        self.setButtonSymbols(QAbstractSpinBox.ButtonSymbols.NoButtons)
+        self.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
+
     def wheelEvent(self, event):
         event.ignore()
 
@@ -357,17 +385,17 @@ class SettingsDialog(QDialog):
             QLabel:disabled { color: #555; }
             QLabel#SectionHeader { color: #38BE1D; font-size: 9pt; font-weight: bold; margin-top: 5px; }
             QLabel#SectionHeader:disabled { color: #456345; }
-            QLineEdit#FeeInput, QLineEdit#PrecInput { 
+            QLineEdit#FeeInput, QLineEdit#PrecInput, QDoubleSpinBox#FeeInput {
                 background: #252525; color: #38BE1D; border: 1px solid #333; 
-                padding: 4px; border-radius: 4px; font-weight: bold; 
+                padding: 4px; border-radius: 4px; font-size: 9pt; font-weight: bold;
             }
-            QLineEdit#FeeInput:hover, QLineEdit#PrecInput:hover { border: 1px solid #38BE1D; }
-            QLineEdit#FeeInput:disabled, QLineEdit#PrecInput:disabled {
+            QLineEdit#FeeInput:hover, QLineEdit#PrecInput:hover, QDoubleSpinBox#FeeInput:hover { border: 1px solid #38BE1D; }
+            QLineEdit#FeeInput:disabled, QLineEdit#PrecInput:disabled, QDoubleSpinBox#FeeInput:disabled {
                 background: #1A1A1A; color: #666; border: 1px solid #2A2A2A;
             }
             QPushButton { 
                 background: #38BE1D; color: black; border: none; 
-                padding: 8px; border-radius: 4px; font-weight: bold; 
+                padding: 8px; border-radius: 4px; font-size: 9pt; font-weight: bold;
             }
             QPushButton:hover { background: #45e024; }
             QSlider::groove:horizontal { height: 6px; background: #333; border-radius: 3px; }
@@ -395,6 +423,7 @@ class SettingsDialog(QDialog):
                 border-radius: 4px;
                 padding: 4px 22px 4px 8px;
                 min-height: 20px;
+                font-size: 9pt;
             }
             QComboBox#ScaleCombo:hover, QComboBox#LangCombo:hover {
                 border: 1px solid #38BE1D;
@@ -463,14 +492,20 @@ class SettingsDialog(QDialog):
             }
         """
         )
+        self._settings_base_stylesheet = self.styleSheet()
 
-        self.setMinimumWidth(390)
-        self.resize(400, 560)
+        self.setMinimumWidth(560)
+        self.resize(600, 560)
 
         layout = QVBoxLayout(self)
 
         # Добавляем пустое место сверху (шапка окна)
         layout.addSpacing(32)
+        scroll_content = QWidget()
+        scroll_content.setStyleSheet("background: transparent;")
+        scroll_content_layout = QVBoxLayout(scroll_content)
+        scroll_content_layout.setContentsMargins(0, 0, 0, 0)
+        scroll_content_layout.setSpacing(8)
 
         # --- КНОПКИ ---
         extra_btns = QHBoxLayout()
@@ -502,20 +537,15 @@ class SettingsDialog(QDialog):
         self.btn_donate.setStyleSheet(dark_style)
         extra_btns.addWidget(self.btn_about)
         extra_btns.addWidget(self.btn_donate)
-        layout.addLayout(extra_btns)
+        scroll_content_layout.addLayout(extra_btns)
 
         # Масштаб и язык
         scale_row = QHBoxLayout()
         scale_row.addWidget(QLabel(t["scale"]))
         self.cb_scale = QComboBox()
         self.cb_scale.setObjectName("ScaleCombo")
-        # Direct scales: 60-120
-        self.scale_display = [
-            str(i) for i in range(60, 130, 10)
-        ]  # [60, 70, 80, 90, 100, 110, 120]
-        self.scale_actual = [
-            i for i in range(60, 130, 10)
-        ]  # [60, 70, 80, 90, 100, 110, 120]
+        self.scale_actual = list(range(60, 160, 10))
+        self.scale_display = [str(i) for i in self.scale_actual]
         self.cb_scale.addItems(self.scale_display)
         current_scale = int(parent.settings.get("scale", 100))
         # Find display index from actual scale
@@ -528,8 +558,11 @@ class SettingsDialog(QDialog):
                 key=lambda i: abs(self.scale_actual[i] - clamped_scale),
             )
         self.cb_scale.setCurrentIndex(idx)
+        self._initial_scale = self.scale_actual[idx]
+        self._scale_preview_active = False
         self.cb_scale.setFixedWidth(96)
         self.cb_scale.activated.connect(self.cb_scale.clearFocus)
+        self.cb_scale.currentIndexChanged.connect(self._preview_scale_change)
         scale_row.addWidget(self.cb_scale)
 
         # Компактное меню языка
@@ -543,7 +576,7 @@ class SettingsDialog(QDialog):
         scale_row.addWidget(self.combo_lang)
 
         scale_row.addStretch()
-        layout.addLayout(scale_row)
+        scroll_content_layout.addLayout(scale_row)
         # Определяем текущий язык
         lang_code = parent.settings.get("lang", "ru")
         t = TRANS[lang_code]
@@ -560,9 +593,34 @@ class SettingsDialog(QDialog):
         )
 
         # Комиссия
-        fee_total = float(parent.settings.get("fee_percent", 0.1))
-        fee_taker = float(parent.settings.get("fee_taker", fee_total / 2))
-        fee_maker = float(parent.settings.get("fee_maker", fee_total / 2))
+        fee_exchange = str(parent.settings.get("calc_exchange", "binance"))
+        fee_market = str(parent.settings.get("calc_market", "futures"))
+        fee_rates = get_fee_rates(parent.settings, fee_exchange, fee_market)
+        fee_taker = fee_rates["taker"]
+        fee_maker = fee_rates["maker"]
+
+        self.cb_fee_exchange = NoWheelComboBox()
+        self.cb_fee_exchange.setObjectName("LangCombo")
+        for exchange_id, exchange_name in EXCHANGE_NAMES.items():
+            self.cb_fee_exchange.addItem(exchange_name, exchange_id)
+        exchange_index = self.cb_fee_exchange.findData(fee_exchange)
+        if exchange_index >= 0:
+            self.cb_fee_exchange.setCurrentIndex(exchange_index)
+
+        self.cb_fee_market = NoWheelComboBox()
+        self.cb_fee_market.setObjectName("LangCombo")
+        self.cb_fee_market.addItem(t.get("market_futures", "Фьючерсы"), "futures")
+        self.cb_fee_market.addItem(t.get("market_spot", "Спот"), "spot")
+        market_index = self.cb_fee_market.findData(fee_market)
+        if market_index >= 0:
+            self.cb_fee_market.setCurrentIndex(market_index)
+
+        self.lbl_fee_schedule_note = QLabel(t.get("fee_schedule_note", ""))
+        self.lbl_fee_schedule_note.setWordWrap(True)
+        self.lbl_fee_schedule_note.setStyleSheet("color: #888; font-size: 7pt;")
+        self.lbl_fee_exchange = QLabel(t.get("calc_exchange", "Биржа:"))
+        self.lbl_fee_market = QLabel(t.get("calc_market", "Рынок:"))
+
         self.inp_fee_taker = QLineEdit(str(fee_taker))
         self.inp_fee_taker.setObjectName("FeeInput")
         self.inp_fee_maker = QLineEdit(str(fee_maker))
@@ -580,6 +638,9 @@ class SettingsDialog(QDialog):
         # Метки для полей комиссии
         self.lbl_fee_maker = QLabel(t["fee_maker"])
         self.lbl_fee_taker = QLabel(t["fee_taker"])
+        self._fee_editor_pair = (fee_exchange, fee_market)
+        self.cb_fee_exchange.currentIndexChanged.connect(self._on_fee_pair_changed)
+        self.cb_fee_market.currentIndexChanged.connect(self._on_fee_pair_changed)
 
         # Авто-депозит через API
         self.chk_auto_deposit = CustomCheckBox()
@@ -646,6 +707,41 @@ class SettingsDialog(QDialog):
             str(parent.settings.get("auto_dep_asset", "USDT"))
         )
         self.inp_auto_dep_asset.setObjectName("FeeInput")
+
+        self.lbl_auto_dep_mode = QLabel(t["auto_dep_mode"])
+        self.cb_auto_dep_mode = NoWheelComboBox()
+        self.cb_auto_dep_mode.setObjectName("LangCombo")
+        self._auto_dep_mode_values = ["current", "capped"]
+        self.cb_auto_dep_mode.addItems(
+            [t["auto_dep_mode_current"], t["auto_dep_mode_capped"]]
+        )
+        saved_auto_dep_mode = str(
+            parent.settings.get("auto_dep_mode", "current") or "current"
+        ).strip().lower()
+        if saved_auto_dep_mode not in self._auto_dep_mode_values:
+            saved_auto_dep_mode = "current"
+        self.cb_auto_dep_mode.setCurrentIndex(
+            self._auto_dep_mode_values.index(saved_auto_dep_mode)
+        )
+        self.cb_auto_dep_mode.currentIndexChanged.connect(
+            self._update_auto_dep_mode_controls
+        )
+
+        self.lbl_auto_dep_limit = QLabel(t["auto_dep_limit"])
+        self.spin_auto_dep_limit = NoWheelDoubleSpinBox()
+        self.spin_auto_dep_limit.setObjectName("FeeInput")
+        self.spin_auto_dep_limit.setRange(0.01, 1_000_000_000_000.0)
+        self.spin_auto_dep_limit.setDecimals(2)
+        self.spin_auto_dep_limit.setSingleStep(10.0)
+        try:
+            saved_auto_dep_limit = float(
+                parent.settings.get("auto_dep_limit", 100.0)
+            )
+        except (TypeError, ValueError):
+            saved_auto_dep_limit = 100.0
+        if not math.isfinite(saved_auto_dep_limit) or saved_auto_dep_limit <= 0:
+            saved_auto_dep_limit = 100.0
+        self.spin_auto_dep_limit.setValue(saved_auto_dep_limit)
 
         self.inp_auto_dep_api_key = QLineEdit("")
         self.inp_auto_dep_api_key.setObjectName("FeeInput")
@@ -730,6 +826,15 @@ class SettingsDialog(QDialog):
         grid.addWidget(lbl_fee, row, 0, 1, 2)
         row += 1
 
+        grid.addWidget(self.lbl_fee_exchange, row, 0)
+        grid.addWidget(self.cb_fee_exchange, row, 1)
+        row += 1
+        grid.addWidget(self.lbl_fee_market, row, 0)
+        grid.addWidget(self.cb_fee_market, row, 1)
+        row += 1
+        grid.addWidget(self.lbl_fee_schedule_note, row, 0, 1, 2)
+        row += 1
+
         grid.addWidget(QLabel(t["use_fee"]), row, 0)
         grid.addWidget(self.chk_use_fee, row, 1)
         row += 1
@@ -775,6 +880,14 @@ class SettingsDialog(QDialog):
         self.lbl_auto_dep_asset = QLabel(t["auto_dep_asset"])
         grid.addWidget(self.lbl_auto_dep_asset, row, 0)
         grid.addWidget(self.inp_auto_dep_asset, row, 1)
+        row += 1
+
+        grid.addWidget(self.lbl_auto_dep_mode, row, 0)
+        grid.addWidget(self.cb_auto_dep_mode, row, 1)
+        row += 1
+
+        grid.addWidget(self.lbl_auto_dep_limit, row, 0)
+        grid.addWidget(self.spin_auto_dep_limit, row, 1)
         row += 1
 
         self.lbl_auto_dep_api_key = QLabel(t["auto_dep_api_key"])
@@ -844,6 +957,8 @@ class SettingsDialog(QDialog):
             self.lbl_auto_dep_exchange,
             self.lbl_auto_dep_market,
             self.lbl_auto_dep_asset,
+            self.lbl_auto_dep_mode,
+            self.lbl_auto_dep_limit,
             self.lbl_auto_dep_api_key,
             self.lbl_auto_dep_api_secret,
             self.inp_auto_dep_api_passphrase,
@@ -851,6 +966,8 @@ class SettingsDialog(QDialog):
             self.cb_auto_dep_exchange,
             self.cb_auto_dep_market,
             self.inp_auto_dep_asset,
+            self.cb_auto_dep_mode,
+            self.spin_auto_dep_limit,
             self.inp_auto_dep_api_key,
             self.inp_auto_dep_api_secret,
             self.inp_auto_dep_api_passphrase,
@@ -933,14 +1050,16 @@ class SettingsDialog(QDialog):
         grid_container = QWidget()
         grid_container.setStyleSheet("background: transparent;")
         grid_container.setLayout(grid)
+        scroll_content_layout.addWidget(grid_container)
 
-        grid_scroll = QScrollArea()
-        grid_scroll.setWidgetResizable(True)
-        grid_scroll.setFrameShape(QFrame.Shape.NoFrame)
-        grid_scroll.setWidget(grid_container)
-        grid_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        grid_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
-        grid_scroll.setStyleSheet(
+        content_scroll = QScrollArea()
+        content_scroll.setObjectName("SettingsContentScroll")
+        content_scroll.setWidgetResizable(True)
+        content_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        content_scroll.setWidget(scroll_content)
+        content_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        content_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        content_scroll.setStyleSheet(
             "QScrollArea { background: transparent; border: none; }"
             "QScrollArea > QWidget > QWidget { background: transparent; }"
             "QScrollBar:vertical { background: #1A1A1A; width: 8px; border: none; }"
@@ -948,7 +1067,7 @@ class SettingsDialog(QDialog):
             "QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0px; }"
             "QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: #1A1A1A; }"
         )
-        layout.addWidget(grid_scroll, 1)
+        layout.addWidget(content_scroll, 1)
 
         # --- КНОПКИ ---
         btns = QHBoxLayout()
@@ -1011,7 +1130,143 @@ class SettingsDialog(QDialog):
         self.top_min_btn.raise_()
 
         self._install_enter_accept_handlers()
+        self._apply_settings_dialog_scale(self._initial_scale)
         self._center_on_parent_window()
+        self.finished.connect(self._restore_scale_preview_on_reject)
+
+    def _apply_parent_scale(self):
+        parent = self.parent_window
+        parent.apply_styles()
+        if hasattr(parent, "_lock_dynamic_resize"):
+            parent._lock_dynamic_resize = False
+        if hasattr(parent, "_adapt_window_width_to_content"):
+            parent._adapt_window_width_to_content(grow_only=False, smooth=False)
+        if hasattr(parent, "_set_window_size_with_extra_height"):
+            parent._set_window_size_with_extra_height(grow_only=False, smooth=False)
+        if hasattr(parent, "_ensure_window_on_screen"):
+            parent._ensure_window_on_screen(margin=6, prefer_active=True)
+        self._apply_settings_dialog_scale(parent.settings.get("scale", 100))
+        self._center_on_parent_window()
+
+    def _apply_settings_dialog_scale(self, scale):
+        try:
+            ratio = max(0.6, min(1.5, int(scale) / 100.0))
+        except (TypeError, ValueError):
+            ratio = 1.0
+
+        width = int(round(600 * ratio))
+        height = int(round(560 * ratio))
+        minimum_width = int(round(560 * ratio))
+        screen = self.parent_window.screen() if self.parent_window else self.screen()
+        if screen is not None:
+            available = screen.availableGeometry()
+            max_width = max(320, available.width() - 24)
+            max_height = max(320, available.height() - 24)
+            width = min(width, max_width)
+            height = min(height, max_height)
+            minimum_width = min(minimum_width, width)
+
+        self.setMinimumWidth(minimum_width)
+        self.resize(width, height)
+        self.setStyleSheet(
+            re.sub(
+                r"(\d+(?:\.\d+)?)(pt|px)",
+                lambda match: self._scale_dialog_css_measurement(match, ratio),
+                self._settings_base_stylesheet,
+            )
+        )
+        if hasattr(self, "spin_auto_dep_limit") and hasattr(
+            self, "inp_auto_dep_api_key"
+        ):
+            self.spin_auto_dep_limit.setFixedHeight(
+                self.inp_auto_dep_api_key.sizeHint().height()
+            )
+
+        if hasattr(self, "cb_scale"):
+            self.cb_scale.setFixedWidth(int(round(96 * ratio)))
+        if hasattr(self, "combo_lang"):
+            self.combo_lang.setFixedWidth(int(round(118 * ratio)))
+        if hasattr(self, "prec_dep"):
+            for widget in (
+                self.prec_dep,
+                self.prec_risk,
+                self.prec_fee,
+                self.prec_lev,
+            ):
+                widget.setFixedWidth(int(round(45 * ratio)))
+        if hasattr(self, "btn_auto_dep_connect"):
+            self.btn_auto_dep_connect.setFixedWidth(int(round(102 * ratio)))
+            self.btn_auto_dep_connect.setFixedHeight(int(round(26 * ratio)))
+            theme = self.btn_auto_dep_connect._theme
+            theme["font_size"] = max(6, int(round(8 * ratio)))
+            theme["padding_v"] = int(round(4 * ratio))
+            theme["padding_h"] = int(round(8 * ratio))
+            self.btn_auto_dep_connect._apply_dynamic_style()
+        if hasattr(self, "chk_minimize_after_apply"):
+            self.chk_minimize_after_apply.setStyleSheet(
+                "QCheckBox#MinimizeAfterApply { color: #aaa; "
+                f"font-size: {max(6, 9 * ratio):g}pt; "
+                f"spacing: {max(1, int(round(5 * ratio)))}px; }}"
+                "QCheckBox#MinimizeAfterApply::indicator { "
+                f"width: {int(round(14 * ratio))}px; "
+                f"height: {int(round(14 * ratio))}px; "
+                f"border-radius: {max(1, int(round(3 * ratio)))}px; "
+                "border: 1px solid #555; background: #1A1A1A; }"
+                "QCheckBox#MinimizeAfterApply::indicator:checked { "
+                f"background: #38BE1D; border: 1px solid #38BE1D; "
+                f"image: url({self._checkmark_path_css}); }}"
+            )
+        if hasattr(self, "top_close_btn"):
+            button_size = (int(round(40 * ratio)), int(round(30 * ratio)))
+            self.top_close_btn.setFixedSize(*button_size)
+            self.top_min_btn.setFixedSize(*button_size)
+            self.top_close_btn.setStyleSheet(
+                "QPushButton#TopCloseBtn { background: transparent; color: white; "
+                f"border: none; font-weight: bold; font-size: {int(round(18 * ratio))}px; }}"
+                "QPushButton#TopCloseBtn:hover { color: #ff3333; }"
+            )
+            self.top_min_btn.setStyleSheet(
+                "QPushButton#TopMinBtn { background: transparent; color: white; "
+                f"border: none; font-weight: bold; font-size: {int(round(16 * ratio))}px; }}"
+                "QPushButton#TopMinBtn:hover { color: #38BE1D; }"
+            )
+
+        if hasattr(self, "lbl_auto_dep_connect_state"):
+            self._refresh_auto_dep_connect_state_label()
+
+    @staticmethod
+    def _scale_dialog_css_measurement(match, ratio):
+        value = float(match.group(1)) * ratio
+        if match.group(2) == "pt":
+            value = max(6.0, value)
+        else:
+            value = max(1.0, value)
+        return f"{value:g}{match.group(2)}"
+
+    def _preview_scale_change(self, *_):
+        parent = self.parent_window
+        if parent is None:
+            return
+
+        new_scale = self.scale_actual[self.cb_scale.currentIndex()]
+        if int(parent.settings.get("scale", self._initial_scale)) == new_scale:
+            return
+
+        parent.settings["scale"] = new_scale
+        self._scale_preview_active = new_scale != self._initial_scale
+        self._apply_parent_scale()
+
+    def _restore_scale_preview_on_reject(self, result):
+        if (
+            result == QDialog.DialogCode.Accepted
+            or not self._scale_preview_active
+            or self.parent_window is None
+        ):
+            return
+
+        self.parent_window.settings["scale"] = self._initial_scale
+        self._scale_preview_active = False
+        self._apply_parent_scale()
 
     def _center_on_parent_window(self):
         parent = self.parent_window
@@ -1060,7 +1315,13 @@ class SettingsDialog(QDialog):
         is_checked = self.chk_auto_deposit.isChecked()
         for widget in getattr(self, "_auto_dep_panel_widgets", []):
             widget.setEnabled(is_checked)
+        self._update_auto_dep_mode_controls()
         self._refresh_auto_dep_connect_state_label()
+
+    def _update_auto_dep_mode_controls(self, *_):
+        is_capped = self._current_auto_dep_mode() == "capped"
+        self.lbl_auto_dep_limit.setVisible(is_capped)
+        self.spin_auto_dep_limit.setVisible(is_capped)
 
     def _dialog_lang_code(self):
         if hasattr(self, "combo_lang"):
@@ -1074,9 +1335,10 @@ class SettingsDialog(QDialog):
         return self._auto_dep_exchange_values[self.cb_auto_dep_exchange.currentIndex()]
 
     def _current_auto_dep_market(self):
-        if self._current_auto_dep_exchange() == "bybit":
-            return "futures"
         return "spot" if self.cb_auto_dep_market.currentIndex() == 1 else "futures"
+
+    def _current_auto_dep_mode(self):
+        return self._auto_dep_mode_values[self.cb_auto_dep_mode.currentIndex()]
 
     def _is_auto_dep_connected_for_current_selection(self):
         return (
@@ -1089,25 +1351,41 @@ class SettingsDialog(QDialog):
         t = self._dialog_t()
         if not self.chk_auto_deposit.isChecked():
             text = t.get("auto_dep_connect_status_off", "Connection disabled")
-            style = "color: #7A7A7A; font-size: 8pt; font-weight: normal;"
+            style = (
+                f"color: #7A7A7A; font-size: {self._scaled_status_font_size()}pt; "
+                "font-weight: normal;"
+            )
         elif self._is_auto_dep_connected_for_current_selection() and self._auto_dep_allow_unverified:
             text = t.get(
                 "auto_dep_connect_status_unverified",
                 "Connected (permission check skipped)",
             )
-            style = "color: #D6A542; font-size: 8pt; font-weight: normal;"
+            style = (
+                f"color: #D6A542; font-size: {self._scaled_status_font_size()}pt; "
+                "font-weight: normal;"
+            )
         elif self._is_auto_dep_connected_for_current_selection():
             text = t.get("auto_dep_connect_status_connected", "Connected")
-            style = "color: #38BE1D; font-size: 8pt; font-weight: normal;"
+            style = (
+                f"color: #38BE1D; font-size: {self._scaled_status_font_size()}pt; "
+                "font-weight: normal;"
+            )
         else:
             text = message or t.get(
                 "auto_dep_connect_status_pending", "Not connected"
             )
             color = "#FF6B6B" if is_error else "#D6A542"
-            style = f"color: {color}; font-size: 8pt; font-weight: normal;"
+            style = (
+                f"color: {color}; font-size: {self._scaled_status_font_size()}pt; "
+                "font-weight: normal;"
+            )
 
         self.lbl_auto_dep_connect_state.setText(text)
         self.lbl_auto_dep_connect_state.setStyleSheet(style)
+
+    def _scaled_status_font_size(self):
+        scale = int(self.parent_window.settings.get("scale", 100))
+        return max(6, round(8 * scale / 100))
 
     def _mark_auto_dep_connection_dirty(self, *_):
         self._auto_dep_connected = False
@@ -1136,6 +1414,8 @@ class SettingsDialog(QDialog):
                 "auto_dep_exchange": selected_exchange,
                 "auto_dep_market": selected_market,
                 "auto_dep_asset": (self.inp_auto_dep_asset.text() or "USDT").strip().upper(),
+                "auto_dep_mode": self._current_auto_dep_mode(),
+                "auto_dep_limit": self.spin_auto_dep_limit.value(),
                 "auto_dep_connected": connected_flag,
                 "auto_dep_connected_exchange": selected_exchange if connected_flag else "",
                 "auto_dep_connected_market": selected_market if connected_flag else "",
@@ -1326,19 +1606,15 @@ class SettingsDialog(QDialog):
         self._auto_dep_reconnect_for_selection()
 
     def _update_auto_dep_market_visibility(self):
-        is_bybit = self._current_auto_dep_exchange() == "bybit"
-        self.lbl_auto_dep_market.setVisible(not is_bybit)
-        self.cb_auto_dep_market.setVisible(not is_bybit)
+        self.lbl_auto_dep_market.setVisible(True)
+        self.cb_auto_dep_market.setVisible(True)
 
     def _on_auto_dep_market_changed(self, *_):
         self._auto_dep_reconnect_for_selection()
 
     
 
-    def _preview_fee_change(self):
-        if not self.parent_window:
-            return
-
+    def _fee_editor_values(self):
         try:
             fee_taker = float(self.inp_fee_taker.text().replace(",", ".") or 0)
         except Exception:
@@ -1347,11 +1623,58 @@ class SettingsDialog(QDialog):
             fee_maker = float(self.inp_fee_maker.text().replace(",", ".") or 0)
         except Exception:
             fee_maker = 0.0
+        if not math.isfinite(fee_maker):
+            fee_maker = 0.0
+        if not math.isfinite(fee_taker):
+            fee_taker = 0.0
+        return max(0.0, fee_maker), max(0.0, fee_taker)
+
+    def _store_fee_editor_values(self, pair=None):
+        if not self.parent_window:
+            return
+        pair = pair or self._fee_editor_pair
+        exchange, market = pair
+        fee_maker, fee_taker = self._fee_editor_values()
+        fee_rates = normalize_fee_rates(
+            self.parent_window.settings.get("fee_rates")
+        )
+        fee_rates[exchange][market] = {
+            "maker": fee_maker,
+            "taker": fee_taker,
+        }
+        self.parent_window.settings["fee_rates"] = fee_rates
+
+        if (
+            exchange == self.parent_window.settings.get("calc_exchange")
+            and market == self.parent_window.settings.get("calc_market")
+        ):
+            self.parent_window.settings["fee_maker"] = fee_maker
+            self.parent_window.settings["fee_taker"] = fee_taker
+            self.parent_window.settings["fee_percent"] = fee_maker + fee_taker
+
+    def _on_fee_pair_changed(self, *_):
+        if not self.parent_window:
+            return
+        self._store_fee_editor_values(self._fee_editor_pair)
+        exchange = str(self.cb_fee_exchange.currentData() or "binance")
+        market = str(self.cb_fee_market.currentData() or "futures")
+        self._fee_editor_pair = (exchange, market)
+        fees = get_fee_rates(self.parent_window.settings, exchange, market)
+        self.inp_fee_maker.blockSignals(True)
+        self.inp_fee_taker.blockSignals(True)
+        self.inp_fee_maker.setText(str(fees["maker"]))
+        self.inp_fee_taker.setText(str(fees["taker"]))
+        self.inp_fee_maker.blockSignals(False)
+        self.inp_fee_taker.blockSignals(False)
+        self._preview_fee_change()
+
+    def _preview_fee_change(self):
+        if not self.parent_window:
+            return
+
+        self._store_fee_editor_values()
 
         self.parent_window.settings["use_fee"] = self.chk_use_fee.isChecked()
-        self.parent_window.settings["fee_taker"] = fee_taker
-        self.parent_window.settings["fee_maker"] = fee_maker
-        self.parent_window.settings["fee_percent"] = fee_taker + fee_maker
         self.parent_window.schedule_update_calc()
 
     def _clamp_prec_vol_input(self, value):
@@ -1386,12 +1709,7 @@ class SettingsDialog(QDialog):
         scale_changed = False
         if self.parent_window is not None:
             try:
-                prev_scale = int(
-                    self.parent_window.settings.get(
-                        "scale",
-                        getattr(self.parent_window, "base_scale", 100),
-                    )
-                )
+                prev_scale = self._initial_scale
                 scale_changed = int(new_scale) != int(prev_scale)
             except Exception:
                 scale_changed = False
@@ -1431,14 +1749,14 @@ class SettingsDialog(QDialog):
                     item = self.parent_window.cells_table.item(i, 2)
                     preserved_manual_texts.append((item.text() if item else "") or "")
 
-        try:
-            fee_taker = float(self.inp_fee_taker.text().replace(",", "."))
-        except:
-            fee_taker = 0.05
-        try:
-            fee_maker = float(self.inp_fee_maker.text().replace(",", "."))
-        except:
-            fee_maker = 0.05
+        self._store_fee_editor_values()
+        active_fees = get_fee_rates(
+            self.parent_window.settings,
+            self.parent_window.settings.get("calc_exchange", "binance"),
+            self.parent_window.settings.get("calc_market", "futures"),
+        )
+        fee_taker = active_fees["taker"]
+        fee_maker = active_fees["maker"]
         fee_val = fee_taker + fee_maker
 
         prec_dep = self._safe_int(self.prec_dep.text() or "", 2, 0, 6)
@@ -1477,12 +1795,15 @@ class SettingsDialog(QDialog):
                 "fee_taker": fee_taker,
                 "fee_maker": fee_maker,
                 "fee_percent": fee_val,
+                "fee_rates": self.parent_window.settings.get("fee_rates", {}),
                 "auto_dep_enabled": self.chk_auto_deposit.isChecked(),
                 "auto_dep_exchange": selected_exchange,
                 "auto_dep_market": (
                     "spot" if self.cb_auto_dep_market.currentIndex() == 1 else "futures"
                 ),
                 "auto_dep_asset": (self.inp_auto_dep_asset.text() or "USDT").strip().upper(),
+                "auto_dep_mode": self._current_auto_dep_mode(),
+                "auto_dep_limit": self.spin_auto_dep_limit.value(),
                 "auto_dep_connected": connected_flag,
                 "auto_dep_connected_exchange": selected_exchange if connected_flag else "",
                 "auto_dep_connected_market": selected_market if connected_flag else "",

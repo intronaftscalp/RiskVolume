@@ -25,6 +25,7 @@ logging.debug("Application startup begin")
 
 import json
 import time
+import math
 import hmac
 import hashlib
 import subprocess
@@ -34,7 +35,12 @@ import threading
 import importlib
 from urllib.parse import urlencode
 import config
-from auto_deposit import build_ccxt_balance_request_variants
+from auto_deposit import (
+    build_ccxt_balance_request_variants,
+    calculate_auto_deposit_base,
+    extract_bybit_available_balance,
+)
+from fee_settings import DEFAULT_FEE_RATES, get_fee_rates, normalize_fee_rates
 from PyQt6.QtWidgets import (
     QApplication,
     QStyleFactory,
@@ -83,7 +89,12 @@ from PyQt6.QtGui import (
 
 from config import *
 from settings_dialog import SettingsDialog
-from logic import calculate_risk_data, calculate_position_adjustment, get_info_html
+from logic import (
+    calculate_position_adjustment,
+    calculate_risk_data,
+    calculate_spot_max_volume,
+    get_info_html,
+)
 from translations import TRANS
 from calculator_tab import init_calculator_tab
 from cascade_tab import CascadeTab
@@ -351,8 +362,8 @@ def _extract_cross_margin_equity(exchange_id, balance, asset):
     wallet_fields = {
         "bybit": ("totalWalletBalance", "walletBalance"),
         "binance": (
-            "totalCrossWalletBalance",
             "totalWalletBalance",
+            "totalCrossWalletBalance",
             "crossWalletBalance",
             "walletBalance",
         ),
@@ -765,28 +776,48 @@ class RiskVolumeApp(QMainWindow):
 
         def parse_float(value, fallback):
             try:
-                return max(0.0, float(value))
+                parsed = float(value)
+                return max(0.0, parsed) if math.isfinite(parsed) else float(fallback)
             except Exception:
                 return float(fallback)
 
-        default_total = 0.1
-        try:
-            default_total = max(0.0, float(settings.get("fee_percent", 0.1) or 0.1))
-        except Exception:
-            default_total = 0.1
-
-        fee_total = default_total
-        fee_taker = parse_float(settings.get("fee_taker"), fee_total / 2.0)
-        fee_maker = parse_float(settings.get("fee_maker"), fee_total / 2.0)
-
-        if settings.get("fee_taker") is None and settings.get("fee_maker") is None:
-            fee_taker = fee_total / 2.0
-            fee_maker = fee_total / 2.0
-
         normalized = dict(settings)
-        normalized["fee_taker"] = fee_taker
-        normalized["fee_maker"] = fee_maker
-        normalized["fee_percent"] = fee_taker + fee_maker
+        calc_exchange = str(settings.get("calc_exchange", "binance") or "binance")
+        if calc_exchange not in DEFAULT_FEE_RATES:
+            calc_exchange = "binance"
+        calc_market = str(settings.get("calc_market", "futures") or "futures")
+        if calc_market not in ("spot", "futures"):
+            calc_market = "futures"
+
+        raw_rates = settings.get("fee_rates")
+        fee_rates = normalize_fee_rates(raw_rates)
+        if not raw_rates:
+            legacy_taker = parse_float(settings.get("fee_taker"), 0.05)
+            legacy_maker = parse_float(settings.get("fee_maker"), 0.05)
+            legacy_total = parse_float(settings.get("fee_percent"), 0.1)
+            if (
+                abs(legacy_taker - 0.05) <= 1e-9
+                and abs(legacy_maker - 0.05) <= 1e-9
+                and abs(legacy_total - 0.1) > 1e-9
+            ):
+                legacy_taker = legacy_total / 2.0
+                legacy_maker = legacy_total / 2.0
+            if (
+                abs(legacy_taker - 0.05) > 1e-9
+                or abs(legacy_maker - 0.05) > 1e-9
+            ):
+                fee_rates[calc_exchange][calc_market] = {
+                    "maker": legacy_maker,
+                    "taker": legacy_taker,
+                }
+
+        active_fees = fee_rates[calc_exchange][calc_market]
+        normalized["calc_exchange"] = calc_exchange
+        normalized["calc_market"] = calc_market
+        normalized["fee_rates"] = fee_rates
+        normalized["fee_taker"] = active_fees["taker"]
+        normalized["fee_maker"] = active_fees["maker"]
+        normalized["fee_percent"] = active_fees["taker"] + active_fees["maker"]
         return normalized
 
     def load_settings(self):
@@ -809,6 +840,9 @@ class RiskVolumeApp(QMainWindow):
             "fee_percent": 0.1,
             "fee_taker": 0.05,
             "fee_maker": 0.05,
+            "fee_rates": {},
+            "calc_exchange": "binance",
+            "calc_market": "futures",
             "use_fee": True,
             "cas_p_gear": None,
             "cas_p_book": None,
@@ -853,6 +887,8 @@ class RiskVolumeApp(QMainWindow):
             "auto_dep_exchange": "binance",
             "auto_dep_market": "futures",
             "auto_dep_asset": "USDT",
+            "auto_dep_mode": "current",
+            "auto_dep_limit": 100.0,
             "auto_dep_connected": False,
             "auto_dep_connected_exchange": "",
             "auto_dep_connected_market": "",
@@ -1003,7 +1039,7 @@ class RiskVolumeApp(QMainWindow):
             self.settings["scale_mapping_v2"] = True
             migrated = True
 
-        clamped_scale = max(60, min(120, scale))
+        clamped_scale = max(60, min(150, scale))
         if self.settings.get("scale", None) != clamped_scale:
             self.settings["scale"] = clamped_scale
             self.save_settings()
@@ -1395,7 +1431,14 @@ class RiskVolumeApp(QMainWindow):
             "mexc": "MEXC",
             "kucoin": "KuCoin",
         }
-        current = str(self.settings.get("auto_dep_exchange", "binance")).lower()
+        current = str(
+            self.settings.get(
+                "auto_dep_exchange" if enabled else "calc_exchange",
+                "binance",
+            )
+        ).lower()
+        if current not in available:
+            current = "binance"
         self.cb_quick_dep_exchange.blockSignals(True)
         self.cb_quick_dep_exchange.clear()
         for exchange_id in available:
@@ -1411,34 +1454,53 @@ class RiskVolumeApp(QMainWindow):
         if index >= 0:
             self.cb_quick_dep_exchange.setCurrentIndex(index)
         self.cb_quick_dep_exchange.blockSignals(False)
-        self.cb_quick_dep_exchange.setVisible(enabled)
-        if current == "bybit":
-            self.settings["auto_dep_market"] = "futures"
-            self.cb_quick_dep_market.setCurrentIndex(0)
-        self.cb_quick_dep_market.setVisible(enabled and current != "bybit")
-        self.cb_quick_dep_market.blockSignals(True)
-        self.cb_quick_dep_market.setCurrentIndex(
-            1 if str(self.settings.get("auto_dep_market", "futures")).lower() == "spot" else 0
+        self.cb_quick_dep_exchange.setVisible(True)
+        selected_market = str(
+            self.settings.get(
+                "auto_dep_market" if enabled else "calc_market",
+                "futures",
+            )
+        ).lower()
+        if selected_market not in ("spot", "futures"):
+            selected_market = "futures"
+        self.cb_quick_dep_exchange.setToolTip(
+            TRANS.get(self.settings.get("lang", "ru"), TRANS["ru"]).get(
+                "calc_exchange_tip", ""
+            )
         )
+        self.cb_quick_dep_market.setToolTip(
+            TRANS.get(self.settings.get("lang", "ru"), TRANS["ru"]).get(
+                "calc_market_tip", ""
+            )
+        )
+        self.cb_quick_dep_market.setVisible(True)
+        self.cb_quick_dep_market.blockSignals(True)
+        self.cb_quick_dep_market.setCurrentIndex(1 if selected_market == "spot" else 0)
         self.cb_quick_dep_market.blockSignals(False)
+        if enabled:
+            self._apply_calculator_fee_selection(
+                current,
+                selected_market,
+                recalculate=hasattr(self, "inp_risk"),
+            )
 
     def on_quick_deposit_source_changed(self):
-        if not bool(self.settings.get("auto_dep_enabled", False)):
-            return
         exchange_id = self.cb_quick_dep_exchange.currentData()
         if not exchange_id:
             return
-        market = (
-            "futures"
-            if str(exchange_id).lower() == "bybit"
-            else ("spot" if self.cb_quick_dep_market.currentIndex() == 1 else "futures")
-        )
+        auto_dep_enabled = bool(self.settings.get("auto_dep_enabled", False))
+        market = "spot" if self.cb_quick_dep_market.currentIndex() == 1 else "futures"
+        self._apply_calculator_fee_selection(str(exchange_id), market)
+        if not auto_dep_enabled:
+            self.save_settings()
+            return
         self.settings["auto_dep_exchange"] = str(exchange_id)
         self.settings["auto_dep_market"] = market
         self.settings["auto_dep_connected"] = False
         self.settings["auto_dep_connected_exchange"] = ""
         self.settings["auto_dep_connected_market"] = ""
         self.settings["auto_dep_allow_unverified"] = False
+        self.refresh_quick_deposit_controls()
         api_key, api_secret, _ = self._get_auto_dep_credentials(str(exchange_id))
         if not api_key or not api_secret:
             self.save_settings()
@@ -1594,11 +1656,30 @@ class RiskVolumeApp(QMainWindow):
                 self._set_auto_dep_status("error", "No balance value")
                 return
 
+            try:
+                calculation_balance = calculate_auto_deposit_base(
+                    balance,
+                    mode=self.settings.get("auto_dep_mode", "current"),
+                    limit=self.settings.get("auto_dep_limit", 100.0),
+                )
+            except (TypeError, ValueError, OverflowError) as exc:
+                self._set_auto_dep_status("error", str(exc))
+                return
+
             if hasattr(self, "inp_dep") and self.inp_dep is not None:
-                new_text = self._format_deposit_input_value(balance)
+                new_text = self._format_deposit_input_value(calculation_balance)
                 if (self.inp_dep.text() or "").strip() != new_text:
                     self.inp_dep.setText(new_text)
-            self._set_auto_dep_status("ok")
+
+            t = TRANS.get(self.settings.get("lang", "ru"), TRANS["ru"])
+            status_detail = t.get(
+                "auto_dep_balance_info",
+                "Exchange balance: {actual} USDT; calculation base: {base} USDT",
+            ).format(
+                actual=self._format_deposit_input_value(balance),
+                base=self._format_deposit_input_value(calculation_balance),
+            )
+            self._set_auto_dep_status("ok", status_detail)
         finally:
             self._auto_dep_sync_busy = False
 
@@ -1608,10 +1689,10 @@ class RiskVolumeApp(QMainWindow):
         except Exception:
             num = 0.0
 
-        # Максимум 2 знака после запятой для автозаполнения.
-        text = f"{num:.2f}".rstrip("0").rstrip(".")
-        if not text:
-            text = "0"
+        # Keep cent precision visible while avoiding unnecessary decimals for integers.
+        text = f"{num:.2f}"
+        if text.endswith(".00"):
+            text = text[:-3]
         return text.replace(".", ",")
 
     def _fetch_exchange_balance(
@@ -1636,6 +1717,7 @@ class RiskVolumeApp(QMainWindow):
                 api_key,
                 api_secret,
                 asset,
+                market_type,
             )
 
         return self._fetch_non_binance_balance_light(
@@ -1690,8 +1772,8 @@ class RiskVolumeApp(QMainWindow):
 
         return float(result.get("balance", 0.0) or 0.0)
 
-    def _fetch_bybit_unified_balance(self, api_key, api_secret, asset):
-        """Fetch wallet balance from Bybit Unified, excluding perpetual UPL."""
+    def _fetch_bybit_unified_balance(self, api_key, api_secret, asset, market_type):
+        """Fetch available Unified balance for the selected Bybit market."""
         timestamp = str(_bybit_server_timestamp_ms())
         recv_window = "5000"
         query = urlencode({"accountType": "UNIFIED", "coin": asset})
@@ -1719,14 +1801,10 @@ class RiskVolumeApp(QMainWindow):
         if not isinstance(data, dict) or int(data.get("retCode", -1)) != 0:
             message = data.get("retMsg", "Unknown Bybit API error") if isinstance(data, dict) else "Invalid Bybit response"
             raise RuntimeError(f"Bybit: {message}")
-        result = data.get("result", {})
-        rows = result.get("list", []) if isinstance(result, dict) else []
-        if not rows:
-            raise RuntimeError("Bybit: Unified wallet balance is empty")
-        wallet_balance = rows[0].get("totalWalletBalance")
-        if wallet_balance in (None, ""):
-            raise RuntimeError("Bybit: totalWalletBalance is missing")
-        return float(wallet_balance)
+        try:
+            return extract_bybit_available_balance(data, asset, market_type)
+        except (TypeError, ValueError) as exc:
+            raise RuntimeError(str(exc)) from exc
 
     def _fetch_binance_balance_light(self, api_key, api_secret, market_type, asset, base_url=None):
         if market_type == "futures":
@@ -1752,14 +1830,14 @@ class RiskVolumeApp(QMainWindow):
             response = requests.get(url, headers=headers, timeout=4)
             data = _binance_response_json(response)
             if isinstance(data, dict):
-                for field in ("totalCrossWalletBalance", "totalWalletBalance"):
+                for field in ("totalWalletBalance", "totalCrossWalletBalance"):
                     value = data.get(field)
                     if value not in (None, ""):
                         return float(value or 0.0)
             assets = data.get("assets", []) if isinstance(data, dict) else []
             for row in assets:
                 if str(row.get("asset", "")).upper() == asset:
-                    for field in ("crossWalletBalance", "walletBalance"):
+                    for field in ("walletBalance", "crossWalletBalance"):
                         value = row.get(field)
                         if value not in (None, ""):
                             return float(value or 0.0)
@@ -3169,7 +3247,7 @@ class RiskVolumeApp(QMainWindow):
 
     def _style_pf_multi_glass_controls(self):
         scale = self.settings.get("scale", self.base_scale)
-        scale = max(60, min(120, int(scale)))
+        scale = max(60, min(150, int(scale)))
         ratio = scale / float(self.base_scale)
         sc = scale / 100.0
         compact_mode = scale < 100
@@ -3673,6 +3751,17 @@ class RiskVolumeApp(QMainWindow):
         if hasattr(self, "tab_cascade"):
             self.tab_cascade.refresh_labels()
 
+    def _apply_calculator_fee_selection(self, exchange, market, recalculate=True):
+        self.settings["calc_exchange"] = exchange
+        self.settings["calc_market"] = market
+        fees = get_fee_rates(self.settings, exchange, market)
+        self.settings["fee_maker"] = fees["maker"]
+        self.settings["fee_taker"] = fees["taker"]
+        self.settings["fee_percent"] = fees["maker"] + fees["taker"]
+        if recalculate and hasattr(self, "inp_risk"):
+            self.update_calc()
+            self.update_position_adjustment_info()
+
     def refresh_calculator_labels(self):
         t = TRANS.get(self.settings.get("lang", "ru"), TRANS["ru"])
         if hasattr(self, "chk_pos_mode"):
@@ -3703,6 +3792,16 @@ class RiskVolumeApp(QMainWindow):
             )
         if hasattr(self, "lbl_min_order_title"):
             self.lbl_min_order_title.setText(t["calc_min_order"])
+        if hasattr(self, "cb_quick_dep_exchange"):
+            self.cb_quick_dep_exchange.setToolTip(t.get("calc_exchange_tip", ""))
+        if hasattr(self, "cb_quick_dep_market"):
+            self.cb_quick_dep_market.setToolTip(t.get("calc_market_tip", ""))
+            self.cb_quick_dep_market.setItemText(
+                0, t.get("auto_dep_market_futures", "Фьючерсы")
+            )
+            self.cb_quick_dep_market.setItemText(
+                1, t.get("auto_dep_market_spot", "Спот")
+            )
         if hasattr(self, "lbl_calc_type_title"):
             self.lbl_calc_type_title.setText(t["calc_type"])
         if hasattr(self, "cb_distribution"):
@@ -3802,14 +3901,34 @@ class RiskVolumeApp(QMainWindow):
             s = float(self.inp_stop.text().replace(",", ".") or 0)
 
             f_perc, use_fee = self._get_effective_fee_percent()
-            cash_risk, vol, lev, comm_usd = calculate_risk_data(d, r, s, f_perc)
+            is_spot = self.settings.get("calc_market") == "spot"
+            entry_fee = 0.0
+            if is_spot and use_fee:
+                entry_fee = max(
+                    0.0,
+                    float(self.settings.get("fee_maker", 0.0) or 0.0),
+                    float(self.settings.get("fee_taker", 0.0) or 0.0),
+                )
+            cash_risk, vol, lev, comm_usd = calculate_risk_data(
+                d,
+                r,
+                s,
+                f_perc,
+                max_volume=(
+                    calculate_spot_max_volume(d, entry_fee) if is_spot else None
+                ),
+            )
 
             self.current_vol = vol
             # Форматирование депозита с сокращениями
             hint_text = self.format_hint_no_decimals(d)
             self.lbl_hint.setText(hint_text)
 
-            vol_str = f"{vol:,.{p_vol}f}".replace(",", " ").replace(".", ",")
+            displayed_vol = vol
+            if is_spot:
+                volume_factor = 10 ** max(0, int(p_vol))
+                displayed_vol = math.floor(vol * volume_factor) / volume_factor
+            vol_str = f"{displayed_vol:,.{p_vol}f}".replace(",", " ").replace(".", ",")
             self.lbl_vol.setText(vol_str)
 
             t = TRANS[self.settings.get("lang", "ru")]
@@ -4230,6 +4349,16 @@ class RiskVolumeApp(QMainWindow):
             return
 
         tolerance = max(1e-9, 10 ** (-(max(0, int(p_risk)) + 1)))
+        spot_volume_cap = None
+        if self.settings.get("calc_market") == "spot":
+            entry_fee = 0.0
+            if use_fee:
+                entry_fee = max(
+                    0.0,
+                    float(self.settings.get("fee_maker", 0.0) or 0.0),
+                    float(self.settings.get("fee_taker", 0.0) or 0.0),
+                )
+            spot_volume_cap = calculate_spot_max_volume(deposit, entry_fee)
 
         # Deterministic in-position model:
         # - current risk is estimated by entry->stop distance
@@ -4244,6 +4373,7 @@ class RiskVolumeApp(QMainWindow):
                 stop_now_percent=pos_stop_now,
                 fee_percent=f_perc,
                 tolerance_cash=tolerance,
+                max_volume=spot_volume_cap,
             )
         except Exception:
             t = TRANS.get(self.settings.get("lang", "ru"), TRANS["ru"])
@@ -4940,7 +5070,7 @@ class RiskVolumeApp(QMainWindow):
     def apply_styles(self):
         logging.debug("apply_styles START")
         scale = self.settings.get("scale", self.base_scale)
-        scale = max(60, min(120, int(scale)))
+        scale = max(60, min(150, int(scale)))
         ratio = scale / float(self.base_scale)
         compact_mode = scale < 100
         compact_60 = scale <= 60
@@ -7361,6 +7491,14 @@ class RiskVolumeApp(QMainWindow):
             min_order = 6
 
         self.cells_table.blockSignals(True)
+        spot_total = 0.0
+        spot_volumes = {}
+        def format_cell_volume(value):
+            if self.settings.get("calc_market") == "spot":
+                volume_factor = 10 ** max(0, int(p_vol))
+                value = math.floor(max(0.0, value) * volume_factor) / volume_factor
+            return f"{value:,.{p_vol}f}".replace(",", " ").replace(".", ",")
+
         for i in range(5):
             volume_item = self.cells_table.item(i, 1)
             percent_item = self.cells_table.item(i, 2)
@@ -7376,9 +7514,12 @@ class RiskVolumeApp(QMainWindow):
                         volume = raw_volume
                     else:
                         volume = max(min_order, raw_volume)  # Не меньше минимума
-                    volume_item.setText(
-                        f"{volume:,.{p_vol}f}".replace(",", " ").replace(".", ",")
-                    )
+                    spot_volumes[i] = volume
+                    spot_total += volume
+                    if self.settings.get("calc_market") != "spot":
+                        volume_item.setText(
+                            f"{volume:,.{p_vol}f}".replace(",", " ").replace(".", ",")
+                        )
                 except:
                     volume_item.setText("0")
             else:
@@ -7388,6 +7529,17 @@ class RiskVolumeApp(QMainWindow):
 
             # Сохраняем минимум в настройки
             self.settings["scalp_min_order"] = min_order
+        if self.settings.get("calc_market") == "spot" and spot_total > total_vol > 0:
+            scale = total_vol / spot_total
+            for row, volume in spot_volumes.items():
+                volume_item = self.cells_table.item(row, 1)
+                if volume_item:
+                    volume_item.setText(format_cell_volume(volume * scale))
+        elif self.settings.get("calc_market") == "spot":
+            for row, volume in spot_volumes.items():
+                volume_item = self.cells_table.item(row, 1)
+                if volume_item:
+                    volume_item.setText(format_cell_volume(volume))
         self.cells_table.blockSignals(False)
         self._update_selected_rows_visuals()
 

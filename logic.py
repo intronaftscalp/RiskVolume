@@ -1,4 +1,11 @@
-def calculate_risk_data(deposit, risk_percent, stop_percent, fee_percent=0.1):
+def calculate_risk_data(
+    deposit,
+    risk_percent,
+    stop_percent,
+    fee_percent=0.1,
+    max_leverage=None,
+    max_volume=None,
+):
     if stop_percent <= 0:
         return 0, 0, 0, 0
 
@@ -9,6 +16,15 @@ def calculate_risk_data(deposit, risk_percent, stop_percent, fee_percent=0.1):
     total_loss_factor = (stop_percent + fee_percent) / 100
     volume = cash_risk / total_loss_factor
 
+    if max_leverage is not None and deposit > 0:
+        leverage_volume_cap = deposit * max(0.0, float(max_leverage))
+        volume = min(volume, leverage_volume_cap)
+        cash_risk = volume * total_loss_factor
+
+    if max_volume is not None:
+        volume = min(volume, max(0.0, float(max_volume)))
+        cash_risk = volume * total_loss_factor
+
     # 3. Плечо
     leverage = volume / deposit if deposit > 0 else 0
 
@@ -16,6 +32,12 @@ def calculate_risk_data(deposit, risk_percent, stop_percent, fee_percent=0.1):
     comm_usd = volume * (fee_percent / 100)
 
     return cash_risk, volume, leverage, comm_usd
+
+
+def calculate_spot_max_volume(deposit, entry_fee_percent=0.0):
+    available = max(0.0, float(deposit or 0.0))
+    entry_fee = max(0.0, float(entry_fee_percent or 0.0))
+    return available / (1.0 + entry_fee / 100.0)
 
 
 def calculate_position_adjustment(
@@ -26,6 +48,7 @@ def calculate_position_adjustment(
     stop_now_percent,
     fee_percent=0.0,
     tolerance_cash=1e-9,
+    max_volume=None,
 ):
     """Return robust position-adjustment metrics for in-position mode.
 
@@ -64,6 +87,7 @@ def calculate_position_adjustment(
         raise ValueError("effective loss percent must be > 0")
 
     target_risk_cash = dep * (risk_pct / 100.0)
+    requested_target_risk_cash = target_risk_cash
 
     entry_loss_factor = effective_entry_loss_percent / 100.0
     now_loss_factor = effective_now_loss_percent / 100.0
@@ -94,8 +118,37 @@ def calculate_position_adjustment(
         target_volume = max(0.0, cur_vol + delta_volume)
         delta_abs = float(abs(delta_volume))
 
+    if max_volume is not None:
+        target_volume = min(max(0.0, float(max_volume)), target_volume)
+        realized_delta_volume = target_volume - cur_vol
+        realized_delta_factor = (
+            now_loss_factor if realized_delta_volume > 0 else entry_loss_factor
+        )
+        realized_delta_risk = abs(realized_delta_volume * realized_delta_factor)
+        if realized_delta_risk <= float(tolerance_cash or 0.0):
+            action = "in_limit"
+            delta_volume = 0.0
+            delta_abs = 0.0
+            target_volume = cur_vol
+            target_risk_cash = current_risk_cash
+        elif realized_delta_volume > 0:
+            action = "add"
+            delta_volume = realized_delta_volume
+            delta_abs = realized_delta_volume
+            target_risk_cash = current_risk_cash + (
+                realized_delta_volume * now_loss_factor
+            )
+        else:
+            action = "reduce"
+            delta_volume = realized_delta_volume
+            delta_abs = abs(realized_delta_volume)
+            target_risk_cash = current_risk_cash + (
+                realized_delta_volume * entry_loss_factor
+            )
+
     return {
         "target_risk_cash": float(target_risk_cash),
+        "requested_target_risk_cash": float(requested_target_risk_cash),
         "current_risk_cash": float(current_risk_cash),
         "current_risk_percent": float(current_risk_percent),
         "effective_entry_loss_percent": float(effective_entry_loss_percent),

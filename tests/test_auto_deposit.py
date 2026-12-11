@@ -3,11 +3,70 @@ from unittest.mock import Mock, patch
 from requests import HTTPError
 
 import main
-from auto_deposit import build_ccxt_balance_request_variants
+from auto_deposit import (
+    build_ccxt_balance_request_variants,
+    calculate_auto_deposit_base,
+    extract_bybit_available_balance,
+)
 from main import RiskVolumeApp, _extract_cross_margin_equity, _fetch_balance_with_ccxt
 
 
 class AutoDepositVariantsTests(unittest.TestCase):
+    def test_auto_deposit_current_mode_uses_exchange_balance(self):
+        self.assertEqual(calculate_auto_deposit_base(123.45), 123.45)
+
+    def test_auto_deposit_balance_display_keeps_cents(self):
+        self.assertEqual(
+            RiskVolumeApp._format_deposit_input_value(None, 22.20201398),
+            "22,20",
+        )
+        self.assertEqual(
+            RiskVolumeApp._format_deposit_input_value(None, 20.0),
+            "20",
+        )
+
+    def test_capped_mode_uses_limit_above_cap_and_actual_balance_below(self):
+        self.assertEqual(
+            calculate_auto_deposit_base(150, mode="capped", limit=100),
+            100,
+        )
+        self.assertEqual(
+            calculate_auto_deposit_base(80, mode="capped", limit=100),
+            80,
+        )
+
+    def test_capped_mode_requires_positive_limit(self):
+        with self.assertRaisesRegex(ValueError, "positive"):
+            calculate_auto_deposit_base(150, mode="capped", limit=0)
+
+    def test_auto_deposit_fetch_applies_cap_but_reports_actual_balance(self):
+        class FakeApp:
+            settings = {
+                "auto_dep_mode": "capped",
+                "auto_dep_limit": 100,
+                "lang": "ru",
+            }
+            inp_dep = Mock()
+            status = None
+            _auto_dep_sync_busy = True
+
+            def _format_deposit_input_value(self, value):
+                return RiskVolumeApp._format_deposit_input_value(self, value)
+
+            def _set_auto_dep_status(self, state, message=None):
+                self.status = (state, message)
+
+        app = FakeApp()
+        app.inp_dep.text.return_value = "150"
+
+        RiskVolumeApp._on_auto_dep_fetch_finished(app, 150, None)
+
+        app.inp_dep.setText.assert_called_once_with("100")
+        self.assertEqual(app.status[0], "ok")
+        self.assertIn("150", app.status[1])
+        self.assertIn("100", app.status[1])
+        self.assertFalse(app._auto_dep_sync_busy)
+
     def test_supported_ccxt_exchanges_enable_server_time_adjustment(self):
         for exchange_id in ("bybit", "okx", "gate", "bitget", "mexc", "kucoin"):
             for market_type in ("spot", "futures"):
@@ -64,7 +123,7 @@ class CrossMarginEquityTests(unittest.TestCase):
         response.json.return_value = {"serverTime": server_time}
         return response
 
-    def test_bybit_endpoint_returns_wallet_balance_not_total_equity(self):
+    def test_bybit_endpoint_returns_available_unified_balance(self):
         time_response = Mock()
         time_response.json.return_value = {
             "retCode": 0,
@@ -78,6 +137,7 @@ class CrossMarginEquityTests(unittest.TestCase):
                     {
                         "totalEquity": "102",
                         "totalWalletBalance": "100",
+                        "totalAvailableBalance": "70",
                     }
                 ]
             },
@@ -86,9 +146,9 @@ class CrossMarginEquityTests(unittest.TestCase):
             "main.requests.get", side_effect=[time_response, account_response]
         ) as get:
             balance = RiskVolumeApp._fetch_bybit_unified_balance(
-                None, "key", "secret", "USDT"
+                None, "key", "secret", "USDT", "futures"
             )
-        self.assertEqual(balance, 100.0)
+        self.assertEqual(balance, 70.0)
         self.assertEqual(
             get.call_args_list[0].args[0],
             "https://api.bybit.com/v5/market/time",
@@ -96,6 +156,83 @@ class CrossMarginEquityTests(unittest.TestCase):
         self.assertEqual(
             get.call_args_list[1].kwargs["headers"]["X-BAPI-TIMESTAMP"],
             "1700000000000",
+        )
+
+    def test_bybit_spot_balance_is_limited_by_free_quote_and_account_margin(self):
+        response_data = {
+            "retCode": 0,
+            "result": {
+                "list": [
+                    {
+                        "totalAvailableBalance": "20",
+                        "coin": [
+                            {
+                                "coin": "USDT",
+                                "walletBalance": "50",
+                                "locked": "0",
+                                "spotBorrow": "0",
+                            }
+                        ],
+                    }
+                ]
+            },
+        }
+        self.assertEqual(
+            extract_bybit_available_balance(response_data, "USDT", "spot"),
+            20.0,
+        )
+        self.assertEqual(
+            extract_bybit_available_balance(response_data, "USDT", "futures"),
+            20.0,
+        )
+
+    def test_bybit_spot_subtracts_locked_orders_and_borrowed_quote(self):
+        response_data = {
+            "retCode": 0,
+            "result": {
+                "list": [
+                    {
+                        "totalAvailableBalance": "45",
+                        "coin": [
+                            {
+                                "coin": "USDT",
+                                "walletBalance": "50",
+                                "locked": "5",
+                                "borrowAmount": "2",
+                            }
+                        ],
+                    }
+                ]
+            },
+        }
+        self.assertEqual(
+            extract_bybit_available_balance(response_data, "USDT", "spot"),
+            43.0,
+        )
+
+    def test_bybit_isolated_futures_balance_deducts_position_margin(self):
+        response_data = {
+            "retCode": 0,
+            "result": {
+                "list": [
+                    {
+                        "totalWalletBalance": "50",
+                        "coin": [
+                            {
+                                "coin": "USDT",
+                                "walletBalance": "50",
+                                "locked": "0",
+                                "totalPositionIM": "30",
+                                "totalOrderIM": "0",
+                            }
+                        ],
+                    }
+                ]
+            },
+        }
+        self.assertEqual(
+            extract_bybit_available_balance(response_data, "USDT", "futures"),
+            20.0,
         )
 
     def test_bybit_server_time_parses_nanoseconds_fallback(self):
@@ -141,6 +278,23 @@ class CrossMarginEquityTests(unittest.TestCase):
         signed_url = get.call_args_list[1].args[0]
         self.assertIn("/fapi/v3/account?", signed_url)
         self.assertIn("timestamp=1700000000", signed_url)
+
+    def test_binance_futures_prefers_total_wallet_balance(self):
+        time_response = self._time_response()
+        account_response = Mock()
+        account_response.json.return_value = {
+            "totalWalletBalance": "22.20201398",
+            "totalCrossWalletBalance": "22.18",
+            "totalMarginBalance": "22.20201398",
+        }
+        with patch(
+            "main.requests.get", side_effect=[time_response, account_response]
+        ):
+            balance = RiskVolumeApp._fetch_binance_balance_light(
+                None, "key", "secret", "futures", "USDT"
+            )
+
+        self.assertAlmostEqual(balance, 22.20201398)
 
     def test_binance_validation_reports_api_error_without_signed_url(self):
         account_response = Mock()
@@ -228,6 +382,19 @@ class CrossMarginEquityTests(unittest.TestCase):
         self.assertEqual(
             _extract_cross_margin_equity("binance", balance, "USDT"),
             100.0,
+        )
+
+    def test_binance_prefers_total_wallet_balance_over_cross_balance(self):
+        balance = {
+            "info": {
+                "totalWalletBalance": "22.20201398",
+                "totalCrossWalletBalance": "22.18",
+                "totalMarginBalance": "22.20201398",
+            }
+        }
+        self.assertAlmostEqual(
+            _extract_cross_margin_equity("binance", balance, "USDT"),
+            22.20201398,
         )
 
     def test_falls_back_to_realized_balance_by_subtracting_unrealized_pnl(self):
