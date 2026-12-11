@@ -37,6 +37,46 @@ from PyQt6.QtGui import (
 from translations import TRANS
 
 
+def _paste_cascade_cell_value(
+    pyautogui,
+    keyboard,
+    pyperclip,
+    point,
+    value,
+    should_cancel,
+    click_settle=0.05,
+    paste_settle=0.05,
+    attempts=1,
+):
+    pyperclip.copy(value)
+    time.sleep(0.015)
+    for _ in range(attempts):
+        pyautogui.moveTo(point[0], point[1])
+        pyautogui.doubleClick(interval=0.04)
+        time.sleep(click_settle)
+        if should_cancel():
+            return False
+
+        keyboard.press_and_release("ctrl+a")
+        time.sleep(0.01)
+        if should_cancel():
+            return False
+
+        keyboard.press_and_release("backspace")
+        time.sleep(0.01)
+        if should_cancel():
+            return False
+
+        keyboard.press_and_release("ctrl+v")
+        time.sleep(paste_settle)
+        if should_cancel():
+            return False
+
+        keyboard.press_and_release("enter")
+        time.sleep(0.025)
+    return True
+
+
 class CascadeTableItemDelegate(QStyledItemDelegate):
     """Делегат для редактирования ячеек таблицы каскадов с центрированным текстом"""
     def createEditor(self, parent, option, index):
@@ -150,7 +190,7 @@ class CascadeWorker(QThread):
 
         # Tuned timings: speed up non-critical actions, keep slider-related timings safe
         delay_click = 0.03
-        delay_short = 0.03
+        delay_short = 0.01
         # Keep long delay to allow settings window / UI to render before interacting with sliders
         delay_long = 0.18
         drag_duration = 0.05
@@ -158,7 +198,7 @@ class CascadeWorker(QThread):
         speed_mul = 0.6
         min_sleep = 0.01
         # Restore safer delete delay to ensure UI processes deletion clicks
-        delete_delay = 0.12
+        delete_delay = 0.05
 
         def sleep_fast(sec):
             time.sleep(max(min_sleep, sec * speed_mul))
@@ -236,18 +276,6 @@ class CascadeWorker(QThread):
                     pyautogui.mouseUp(button="left")
                 time.sleep(0.06)
 
-                # === Speed-up non-slider actions ===
-                # Sliders already moved; now make subsequent actions faster (smaller sleeps/durations)
-                try:
-                    pyautogui.MINIMUM_SLEEP = 0.0005
-                    pyautogui.MINIMUM_DURATION = 0.0005
-                    pyautogui.PAUSE = 0.0
-                except Exception:
-                    pass
-                # Reduce multiplier used by sleep_fast to make sleeps shorter
-                speed_mul = 0.35
-                min_sleep = 0.001
-
             # 4. Очистка (удаляем старые строки каскада)
             if check_cancel():
                 return
@@ -297,20 +325,20 @@ class CascadeWorker(QThread):
                         return
                     pyautogui.moveTo(c_plus[0], c_plus[1])
                     pyautogui.click()
-                    sleep_fast(delay_long)
+                    sleep_fast(0.12)
                     # ВСЕГДА 2 раза вниз для прокрутки
                     logging.debug("[CASCADE] Moving down twice in volume selector")
                     if check_cancel():
                         return
                     for _ds in range(2):
                         pyautogui.press("down")
-                        sleep_fast(0.05)
-                    sleep_fast(0.15)
+                        sleep_fast(0.03)
+                    sleep_fast(0.08)
 
                 # --- Комбобокс объема: 6 раз вниз + Enter ---
                 pyautogui.moveTo(c_combo[0], cur_y)
                 pyautogui.click()
-                sleep_fast(0.2)
+                sleep_fast(0.12)
                 for _ in range(6):
                     if check_cancel():
                         return
@@ -327,52 +355,33 @@ class CascadeWorker(QThread):
                     c_vol1[0],
                     cur_y,
                 )
-                pyperclip.copy(vol_str)
-                # Slightly longer pause to ensure clipboard is set before moving/clicking
-                sleep_fast(0.12)
-                pyautogui.moveTo(c_vol1[0], cur_y)
-                pyautogui.click()
-                sleep_fast(0.08)
-                if check_cancel():
+                if not _paste_cascade_cell_value(
+                    pyautogui,
+                    keyboard,
+                    pyperclip,
+                    (c_vol1[0], cur_y),
+                    vol_str,
+                    check_cancel,
+                    click_settle=0.04,
+                    paste_settle=0.04,
+                    attempts=2,
+                ):
                     return
-                pyautogui.click(clicks=2)
-                sleep_fast(0.03)
-                keyboard.press_and_release("ctrl+a")
-                sleep_fast(0.035)
-                if check_cancel():
-                    return
-                keyboard.press_and_release("backspace")
-                sleep_fast(0.035)
-                keyboard.press_and_release("ctrl+v")
-                # ensure paste completed before hitting Enter
-                sleep_fast(0.12)
-                if check_cancel():
-                    return
-                keyboard.press_and_release("enter")
-                sleep_fast(0.03)
 
                 # --- Дистанция ---
                 dist_str = str(order["dist"]).replace(",", ".")
-                pyperclip.copy(dist_str)
-                sleep_fast(0.03)
-                pyautogui.moveTo(c_dist1[0], cur_y)
-                pyautogui.click()
-                sleep_fast(0.08)
-                if check_cancel():
+                if not _paste_cascade_cell_value(
+                    pyautogui,
+                    keyboard,
+                    pyperclip,
+                    (c_dist1[0], cur_y),
+                    dist_str,
+                    check_cancel,
+                    click_settle=0.04,
+                    paste_settle=0.04,
+                    attempts=2,
+                ):
                     return
-                pyautogui.click(clicks=2)
-                sleep_fast(0.03)
-                keyboard.press_and_release("ctrl+a")
-                sleep_fast(0.03)
-                if check_cancel():
-                    return
-                keyboard.press_and_release("backspace")
-                sleep_fast(0.03)
-                keyboard.press_and_release("ctrl+v")
-                sleep_fast(0.05)
-                if check_cancel():
-                    return
-                keyboard.press_and_release("enter")
 
                 sleep_fast(delay_short)
 
@@ -389,7 +398,6 @@ class CascadeWorker(QThread):
                 pyautogui.mouseUp(button="left")
             except Exception:
                 pass
-            # Убираем хоткей ESC
             try:
                 if esc_hotkey_id is not None:
                     keyboard.remove_hotkey(esc_hotkey_id)
