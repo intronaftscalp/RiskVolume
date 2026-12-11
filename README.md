@@ -28,7 +28,7 @@
 - **Автозаполнение депозита по API**: Binance, Bybit, OKX, Gate, Bitget, MEXC и KuCoin; ключи должны иметь права только для чтения
 
 ## 🖼️ Скриншоты:
-<img width="756" height="919" alt="image" src="https://github.com/user-attachments/assets/cff59a4c-08f2-4bd4-aebe-ce58199fa68f" />
+<img width="818" height="923" alt="image" src="https://github.com/user-attachments/assets/98b66c3a-20ac-444c-bcd4-2ecd5a72e92c" />
 
 /////////////////////////////////////////////////////////////////
 
@@ -36,15 +36,15 @@
 
 /////////////////////////////////////////////////////////////////
 
-<img width="401" height="272" alt="image" src="https://github.com/user-attachments/assets/b45ab3db-d600-4ffa-92f0-6656b323b661" />
+<img width="801" height="739" alt="image" src="https://github.com/user-attachments/assets/b345d95e-e91f-482b-a701-9df86691b129" />
 
 /////////////////////////////////////////////////////////////////
 
-<img width="401" height="296" alt="image" src="https://github.com/user-attachments/assets/be143062-9315-4269-8c0c-db929c7d4bd4" />
+<img width="805" height="752" alt="image" src="https://github.com/user-attachments/assets/0c19fd69-e30d-4c25-bbdb-999f4e2c509e" />
 
 /////////////////////////////////////////////////////////////////
 
-<img width="416" height="324" alt="image" src="https://github.com/user-attachments/assets/ca8389a7-8b7b-48bd-b468-331908f1cf88" />
+<img width="807" height="383" alt="image" src="https://github.com/user-attachments/assets/bc026b4e-4a77-4f3c-af81-0bd8fd753af4" />
 
 
 
@@ -55,10 +55,10 @@
 Любой может изучить архитектуру, проверить логику работы, предложить улучшения и внести вклад в развитие.
 
 🛡️ **Результат сканирования архива из Releases:** 
-https://www.virustotal.com/gui/file/673240c33ebe7fac7e1ec346a84ac8e1c05c91fcc1520d5e81aad6481da1bf1e
+https://www.virustotal.com/gui/file/14496ed8fb9a77043330fd2ff4d7ed29af7cb38e9d07368745b87e9c2a8cf0e1?nocache=1
 
 ## Загрузка 💾
-Скачивание — через **GitHub Releases**: https://github.com/intronaftscalp/RiskVolume/releases/tag/V1.6
+Скачивание — через **GitHub Releases**: https://github.com/intronaftscalp/RiskVolume/releases/tag/V1.7
 - Загрузите RiskVolume.zip
 Распакуйте архив и запустите .exe файл и можно пользоваться ✅
 
