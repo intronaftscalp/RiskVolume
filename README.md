@@ -58,7 +58,7 @@
 https://www.virustotal.com/gui/file/14496ed8fb9a77043330fd2ff4d7ed29af7cb38e9d07368745b87e9c2a8cf0e1?nocache=1
 
 ## Загрузка 💾
-Скачивание — через **GitHub Releases**: https://github.com/intronaftscalp/RiskVolume/releases/tag/V1.7
+Скачивание — через **GitHub Releases**: https://github.com/intronaftscalp/RiskVolume/releases/tag/V1.7.1
 - Загрузите RiskVolume.zip
 Распакуйте архив и запустите .exe файл и можно пользоваться ✅
 
