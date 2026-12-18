@@ -90,9 +90,11 @@ from PyQt6.QtGui import (
 from config import *
 from settings_dialog import SettingsDialog
 from logic import (
+    MAX_TRADE_RISK_PERCENT,
     calculate_position_adjustment,
     calculate_risk_data,
     calculate_spot_max_volume,
+    clamp_trade_risk_percent,
     get_info_html,
 )
 from translations import TRANS
@@ -940,6 +942,14 @@ class RiskVolumeApp(QMainWindow):
             if key not in self.settings:
                 self.settings[key] = val
 
+        stored_risk = self.settings.get("risk", 1.0)
+        normalized_risk = clamp_trade_risk_percent(stored_risk, fallback=1.0)
+        if stored_risk != normalized_risk:
+            self.settings["risk"] = normalized_risk
+            self.save_settings()
+        else:
+            self.settings["risk"] = normalized_risk
+
         self.settings = self._normalize_fee_settings(self.settings)
 
         # Fresh builds should clear all old calibration points so the first launch
@@ -1050,6 +1060,10 @@ class RiskVolumeApp(QMainWindow):
         # Only sync UI state if we're already initialized (tabs exist)
         if hasattr(self, "tabs"):
             self._sync_ui_state_to_settings()
+        self.settings["risk"] = clamp_trade_risk_percent(
+            self.settings.get("risk", 1.0),
+            fallback=1.0,
+        )
         self.settings["auto_dep_api_key"] = ""
         self.settings["auto_dep_api_secret"] = ""
         self.settings["auto_dep_api_passphrase"] = ""
@@ -3897,7 +3911,10 @@ class RiskVolumeApp(QMainWindow):
             p_lev = self.settings.get("prec_lev", 1)
 
             d = float(self.inp_dep.text().replace(",", ".") or 0)
-            r = float(self.inp_risk.text().replace(",", ".") or 0)
+            raw_risk = float(self.inp_risk.text().replace(",", ".") or 0)
+            r = clamp_trade_risk_percent(raw_risk)
+            if r != raw_risk:
+                self.inp_risk.setText(f"{r:g}")
             s = float(self.inp_stop.text().replace(",", ".") or 0)
 
             f_perc, use_fee = self._get_effective_fee_percent()
@@ -3981,6 +3998,14 @@ class RiskVolumeApp(QMainWindow):
             self.save_settings()
         except Exception as e:
             print(f"Error: {e}")
+
+    def _enforce_main_risk_limit(self, text):
+        try:
+            risk_percent = float(str(text).replace(",", "."))
+        except (TypeError, ValueError):
+            return
+        if risk_percent > MAX_TRADE_RISK_PERCENT:
+            self.inp_risk.setText(f"{MAX_TRADE_RISK_PERCENT:g}")
 
     def _get_effective_fee_percent(self):
         use_fee = bool(self.settings.get("use_fee", True))

@@ -20,6 +20,12 @@ from PyQt6.QtWidgets import (
 from PyQt6.QtCore import Qt, QRegularExpression, QTimer
 from PyQt6.QtGui import QRegularExpressionValidator
 from translations import TRANS
+from logic import clamp_trade_risk_percent
+
+
+class DistributionComboBox(QComboBox):
+    def wheelEvent(self, event):
+        event.ignore()
 
 
 class PercentItemDelegate(QStyledItemDelegate):
@@ -173,10 +179,13 @@ def init_calculator_tab(app):
     app.lbl_risk_title = QLabel(t["risk"])
     app.lbl_risk_title.setStyleSheet("color: #888; font-size: 8pt; font-weight: bold;")
     risk_col.addWidget(app.lbl_risk_title)
-    app.inp_risk = QLineEdit(str(app.settings.get("risk", 1)))
+    initial_risk = clamp_trade_risk_percent(app.settings.get("risk", 1), fallback=1.0)
+    app.settings["risk"] = initial_risk
+    app.inp_risk = QLineEdit(str(initial_risk))
     app.inp_risk.setValidator(v_reg)
     app.inp_risk.setAlignment(Qt.AlignmentFlag.AlignCenter)
     app.inp_risk.setFixedHeight(24)
+    app.inp_risk.textChanged.connect(app._enforce_main_risk_limit)
     app.inp_risk.textChanged.connect(app.schedule_update_calc)
     app.inp_risk.returnPressed.connect(app._commit_input)
     app.inp_risk.installEventFilter(app)
@@ -505,7 +514,7 @@ def init_calculator_tab(app):
     app.lbl_calc_type_title = QLabel(t["calc_type"])
     app.lbl_calc_type_title.setStyleSheet("font-size: 8pt;")
     cells_header.addWidget(app.lbl_calc_type_title)
-    app.cb_distribution = QComboBox()
+    app.cb_distribution = DistributionComboBox()
     app.cb_distribution.addItems(
         [
             t["calc_dist_uniform"],

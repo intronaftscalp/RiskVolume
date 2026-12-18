@@ -1,10 +1,40 @@
 import unittest
 from unittest.mock import Mock, patch
 
-from cascade_tab import _paste_cascade_cell_value
+from cascade_tab import CascadeTab, _paste_cascade_cell_value
 
 
 class CascadeCellPasteTests(unittest.TestCase):
+    def test_min_order_change_is_saved_and_synced_to_main_calculator(self):
+        class FakeInput:
+            def __init__(self):
+                self.value = "6"
+
+            def setText(self, value):
+                self.value = value
+
+        main = type(
+            "FakeMain",
+            (),
+            {
+                "settings": {},
+                "inp_min_order": FakeInput(),
+                "save_settings": Mock(),
+            },
+        )()
+        tab = type(
+            "FakeTab",
+            (),
+            {"main": main, "recalc_table": Mock()},
+        )()
+
+        CascadeTab.on_min_order_changed(tab, 25.5)
+
+        self.assertEqual(main.settings["scalp_min_order"], 25.5)
+        self.assertEqual(main.inp_min_order.value, "25.5")
+        main.save_settings.assert_called_once()
+        tab.recalc_table.assert_called_once()
+
     def test_pastes_value_after_editor_and_clipboard_settle(self):
         events = []
         pyautogui = Mock()
@@ -69,7 +99,7 @@ class CascadeCellPasteTests(unittest.TestCase):
             ["ctrl+a", "backspace"],
         )
 
-    def test_volume_entry_repeats_a_fast_fill(self):
+    def test_volume_entry_uses_one_fast_fill(self):
         sleeps = []
         pyautogui = Mock()
         keyboard = Mock()
@@ -83,16 +113,12 @@ class CascadeCellPasteTests(unittest.TestCase):
                 Mock(return_value=False),
                 click_settle=0.04,
                 paste_settle=0.04,
-                attempts=2,
             )
 
         self.assertTrue(completed)
-        self.assertEqual(
-            sleeps,
-            [0.015] + [0.04, 0.01, 0.01, 0.04, 0.025] * 2,
-        )
-        self.assertEqual(pyautogui.doubleClick.call_count, 2)
-        self.assertEqual(keyboard.press_and_release.call_count, 8)
+        self.assertEqual(sleeps, [0.015, 0.04, 0.01, 0.01, 0.04, 0.025])
+        self.assertEqual(pyautogui.doubleClick.call_count, 1)
+        self.assertEqual(keyboard.press_and_release.call_count, 4)
 
 
 if __name__ == "__main__":

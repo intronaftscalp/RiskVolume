@@ -1,12 +1,20 @@
+import os
 import math
 import unittest
 from unittest.mock import Mock
 
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+from PyQt6.QtWidgets import QApplication, QLineEdit
+
+from calculator_tab import DistributionComboBox
 from fee_settings import get_fee_rates
 from logic import (
+    MAX_TRADE_RISK_PERCENT,
     calculate_position_adjustment,
     calculate_risk_data,
     calculate_spot_max_volume,
+    clamp_trade_risk_percent,
 )
 from main import RiskVolumeApp
 
@@ -98,6 +106,51 @@ class SpotRiskSizingTests(unittest.TestCase):
         self.assertEqual(result["action"], "add")
         self.assertTrue(math.isclose(result["target_risk_cash"], 1.2))
         self.assertEqual(result["requested_target_risk_cash"], 5)
+
+
+class MainTradeRiskLimitTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.qt_app = QApplication.instance() or QApplication([])
+
+    def test_risk_percent_is_capped_at_five_without_rounding_lower_values(self):
+        self.assertEqual(clamp_trade_risk_percent(5), 5)
+        self.assertEqual(clamp_trade_risk_percent(5.01), 5)
+        self.assertEqual(clamp_trade_risk_percent(25), 5)
+        self.assertEqual(clamp_trade_risk_percent(4.99), 4.99)
+        self.assertEqual(clamp_trade_risk_percent("2,75"), 2.75)
+        self.assertEqual(MAX_TRADE_RISK_PERCENT, 5)
+
+    def test_main_risk_input_resets_values_above_cap_immediately(self):
+        risk_input = QLineEdit("1")
+        app = type("FakeApp", (), {"inp_risk": risk_input})()
+        risk_input.textChanged.connect(
+            lambda text: RiskVolumeApp._enforce_main_risk_limit(app, text)
+        )
+
+        risk_input.setText("5.01")
+        self.assertEqual(risk_input.text(), "5")
+        risk_input.setText("25")
+        self.assertEqual(risk_input.text(), "5")
+        risk_input.setText("4.99")
+        self.assertEqual(risk_input.text(), "4.99")
+
+    def test_distribution_combo_ignores_mouse_wheel(self):
+        class WheelEventStub:
+            ignored = False
+
+            def ignore(self):
+                self.ignored = True
+
+        combo = DistributionComboBox()
+        combo.addItems(["Uniform", "Descending", "Manual"])
+        combo.setCurrentIndex(0)
+        event = WheelEventStub()
+
+        combo.wheelEvent(event)
+
+        self.assertTrue(event.ignored)
+        self.assertEqual(combo.currentIndex(), 0)
 
 
 class ExchangeFeeScheduleTests(unittest.TestCase):

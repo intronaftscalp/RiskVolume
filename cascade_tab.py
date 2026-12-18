@@ -46,34 +46,32 @@ def _paste_cascade_cell_value(
     should_cancel,
     click_settle=0.05,
     paste_settle=0.05,
-    attempts=1,
 ):
     pyperclip.copy(value)
     time.sleep(0.015)
-    for _ in range(attempts):
-        pyautogui.moveTo(point[0], point[1])
-        pyautogui.doubleClick(interval=0.04)
-        time.sleep(click_settle)
-        if should_cancel():
-            return False
+    pyautogui.moveTo(point[0], point[1])
+    pyautogui.doubleClick(interval=0.04)
+    time.sleep(click_settle)
+    if should_cancel():
+        return False
 
-        keyboard.press_and_release("ctrl+a")
-        time.sleep(0.01)
-        if should_cancel():
-            return False
+    keyboard.press_and_release("ctrl+a")
+    time.sleep(0.01)
+    if should_cancel():
+        return False
 
-        keyboard.press_and_release("backspace")
-        time.sleep(0.01)
-        if should_cancel():
-            return False
+    keyboard.press_and_release("backspace")
+    time.sleep(0.01)
+    if should_cancel():
+        return False
 
-        keyboard.press_and_release("ctrl+v")
-        time.sleep(paste_settle)
-        if should_cancel():
-            return False
+    keyboard.press_and_release("ctrl+v")
+    time.sleep(paste_settle)
+    if should_cancel():
+        return False
 
-        keyboard.press_and_release("enter")
-        time.sleep(0.025)
+    keyboard.press_and_release("enter")
+    time.sleep(0.025)
     return True
 
 
@@ -364,7 +362,6 @@ class CascadeWorker(QThread):
                     check_cancel,
                     click_settle=0.04,
                     paste_settle=0.04,
-                    attempts=2,
                 ):
                     return
 
@@ -379,7 +376,6 @@ class CascadeWorker(QThread):
                     check_cancel,
                     click_settle=0.04,
                     paste_settle=0.04,
-                    attempts=2,
                 ):
                     return
 
@@ -822,7 +818,7 @@ class CascadeTab(QWidget):
 
         # События
         self.sb_count.valueChanged.connect(self.on_count_changed)
-        self.sb_min.valueChanged.connect(self.recalc_table)
+        self.sb_min.valueChanged.connect(self.on_min_order_changed)
         self.cb_type.currentIndexChanged.connect(self.on_type_changed)
         self.sb_dist.valueChanged.connect(self.on_dist_changed)
         self.sb_range_width.valueChanged.connect(self.on_range_width_changed)
@@ -1252,10 +1248,21 @@ class CascadeTab(QWidget):
     def on_min_text_changed(self, text):
         """Реал-тайм обновление при изменении текста в 'Мин. ордер'"""
         try:
-            float(text)  # Проверяем, что это валидное число
+            float((text or "").replace(",", "."))
             self.recalc_table()
         except ValueError:
             pass  # Ждем, пока пользователь доведет ввод до валидного числа
+
+    def on_min_order_changed(self, value):
+        min_order = float(value)
+        self.main.settings["scalp_min_order"] = min_order
+
+        main_input = getattr(self.main, "inp_min_order", None)
+        if main_input is not None:
+            main_input.setText(f"{min_order:g}")
+
+        self.main.save_settings()
+        self.recalc_table()
 
     def on_dist_text_changed(self, text):
         """Реал-тайм обновление при изменении текста в 'Шаг'"""

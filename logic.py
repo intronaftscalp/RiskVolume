@@ -1,3 +1,19 @@
+import math
+
+
+MAX_TRADE_RISK_PERCENT = 5.0
+
+
+def clamp_trade_risk_percent(value, fallback=0.0):
+    try:
+        risk_percent = float(str(value).replace(",", "."))
+    except (TypeError, ValueError):
+        return float(fallback)
+    if not math.isfinite(risk_percent):
+        return float(fallback)
+    return min(MAX_TRADE_RISK_PERCENT, max(0.0, risk_percent))
+
+
 def calculate_risk_data(
     deposit,
     risk_percent,
